@@ -2,6 +2,7 @@
 """stemd: separates the DJS-1000's samples into stems for its stems mod.
 
     stemd serve --token WORD                 the service the unit sends its samples to (TCP 4790)
+    stemd serve --token-file token.txt       the same with the word kept in a file, else in STEMD_TOKEN
     stemd serve --token WORD --fake          the same with filters instead of a model, to try the unit and the network
     stemd check [--download]                 what it would run on (PyTorch, the GPU), and the model's weights
     stemd separate FILE.wav [--count 4]      stems of a file on this computer, written next to it
@@ -12,6 +13,7 @@ import os
 import socket
 import sys
 import time
+from pathlib import Path
 
 from . import __version__, protocol, wav
 
@@ -25,6 +27,26 @@ def load_hint(error):
         return (". This Python has no certificates to check the download with. With Python from python.org on "
                 "macOS, run \"Install Certificates.command\" once, in Applications, in the Python folder")
     return ""
+
+
+def token_of(args):
+    """The word the unit must send: --token, else the first word in --token-file, else STEMD_TOKEN. A token file that
+    is not there is made empty, ready to be filled in a text editor"""
+    if args.token is not None:
+        return args.token
+    if args.token_file:
+        path = Path(args.token_file)
+        try:
+            words = path.read_text(encoding="utf-8-sig").split()
+        except FileNotFoundError:
+            words = []
+            try:
+                path.write_text("", encoding="utf-8")
+            except OSError:
+                pass
+        if words:
+            return words[0]
+    return os.environ.get("STEMD_TOKEN")
 
 
 def separator_of(args):
@@ -47,8 +69,11 @@ def serve(args):
     from . import server as server_module
     from .server import Server, Service, log
     server_module.LOG_FILE = args.log
-    token = args.token if args.token is not None else os.environ.get("STEMD_TOKEN")
+    token = token_of(args)
     if not token and not args.no_token:
+        if args.token_file:
+            sys.exit("stemd: write the token, the same word as stems-token on the unit, in %s"
+                     % Path(args.token_file).resolve())
         sys.exit("stemd: give a --token (the same word as stems-token on the unit), or --no-token on a network "
                  "where only your own devices are")
     separator = separator_of(args)
@@ -169,7 +194,8 @@ def main(argv=None):
         p.add_argument("--shifts", type=int, default=1, help="passes with the sample shifted, averaged (slower, a little better)")
 
     p = sub.add_parser("serve", help="the service the unit sends its samples to")
-    p.add_argument("--token", help="the word the unit must send (stems-token). Also read from STEMD_TOKEN")
+    p.add_argument("--token", help="the word the unit must send (stems-token)")
+    p.add_argument("--token-file", help="a file that holds the token. Made empty if missing. STEMD_TOKEN when neither")
     p.add_argument("--no-token", action="store_true", help="take requests with any token")
     p.add_argument("--bind", default="0.0.0.0", help="the address to listen on (default all of this computer's)")
     p.add_argument("--port", type=int, default=PORT, help="default %d, the mod's default" % PORT)

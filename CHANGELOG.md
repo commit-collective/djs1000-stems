@@ -2,6 +2,16 @@
 
 Newest first. A release is a tagged commit.
 
+## Not yet released
+
+The service can start at login on macOS, Windows and Linux, with the token kept in a text file.
+
+### The service
+
+- `stemd serve --token-file token.txt` reads the token from a file, and uses `STEMD_TOKEN` when the file is empty.
+- `scripts/start-stemd.command` starts it on macOS and Linux. `scripts\serve.cmd` on Windows now reads `token.txt` too,
+  and keeps its window open when the service stops on an error.
+
 ## v0.1.1
 
 A clearer way past a failed model download on macOS.

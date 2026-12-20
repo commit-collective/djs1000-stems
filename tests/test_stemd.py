@@ -6,14 +6,17 @@
 STEMD_TEST_DEMUCS=1 also runs a sample through Demucs (it needs it installed, and downloads its weights once).
 """
 import os
+import shutil
 import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -329,6 +332,32 @@ class LoadHint(unittest.TestCase):
         failed = OSError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed")
         self.assertIn("Install Certificates", cli.load_hint(failed))
         self.assertEqual(cli.load_hint(OSError("no space left")), "")
+
+
+class Token(unittest.TestCase):
+    def token(self, file_text=None, env=None, token=None):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        path = folder / "token.txt"
+        if file_text is not None:
+            path.write_text(file_text, encoding="utf-8")
+        environ = {k: v for k, v in os.environ.items() if k != "STEMD_TOKEN"}
+        if env is not None:
+            environ["STEMD_TOKEN"] = env
+        args = cli.argparse.Namespace(token=token, token_file=str(path))
+        with mock.patch.dict(os.environ, environ, clear=True):
+            return cli.token_of(args), path
+
+    def test_the_file_comes_before_the_environment(self):
+        self.assertEqual(self.token("﻿word1\r\n", env="word2")[0], "word1")
+        self.assertEqual(self.token("word1", env="word2", token="word3")[0], "word3")
+
+    def test_an_empty_or_missing_file_falls_back_to_the_environment(self):
+        self.assertEqual(self.token(" \n", env="word2")[0], "word2")
+        found, path = self.token(env="word2")
+        self.assertEqual(found, "word2")
+        self.assertEqual(path.read_text(encoding="utf-8"), "")
+        self.assertIsNone(self.token()[0])
 
 
 if __name__ == "__main__":

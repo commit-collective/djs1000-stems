@@ -54,8 +54,34 @@ If the computer has several network connections, use `--bind ADDRESS` to listen 
 network's address. If a firewall blocks the connection, allow inbound TCP 4790 from the DJS or
 its subnet. Run the service on a network you trust. Press Ctrl+C to stop it.
 
+### Start it at login
+
+The `scripts` folder has a starter for each system. It reads the token from `token.txt` in the
+repository folder. If that file is empty, it uses the `STEMD_TOKEN` environment variable instead.
+The log goes to the window and to `stemd.log`.
+
+**macOS**
+
+1. In Finder, open the `scripts` folder, right-click `start-stemd.command` and choose Open. The first
+   time, macOS asks you to confirm. The service creates an empty `token.txt` and stops.
+2. Open `token.txt` in TextEdit, write your token and save. Open `start-stemd.command` again. The
+   service starts in a Terminal window. Close the window to stop it.
+3. In System Settings, General, Login Items, click + under Open at Login and choose `start-stemd.command`.
+
+**Windows**
+
+1. Double-click `scripts\serve.cmd`. The first time, it creates an empty `token.txt` and waits for a key.
+2. Open `token.txt` in Notepad, write your token and save. Double-click `serve.cmd` again to start the service.
+3. Press Win+R, type `shell:startup` and press Enter. Drag `serve.cmd` into that folder with the right
+   mouse button and choose Create shortcuts here.
+
+**Linux**
+
+Write your token in `token.txt`, then add the full path of `scripts/start-stemd.command` to your
+desktop's startup applications settings.
+
 <details>
-<summary>Windows installer, firewall and startup</summary>
+<summary>Windows installer and firewall</summary>
 
 The optional installer creates `.venv`, selects a CPU or NVIDIA PyTorch build and downloads the model.
 Run it from the repository folder. Add `-Torch cpu` to force the CPU build.
@@ -69,18 +95,6 @@ profile covers direct Ethernet connections that Windows classifies as unidentifi
 
 ```powershell
 New-NetFirewallRule -DisplayName stemd -Direction Inbound -Protocol TCP -LocalPort 4790 -Action Allow -Profile Private,Public -RemoteAddress LocalSubnet
-```
-
-To start the service at login, run the following from the repository folder. The shortcut starts
-the service minimized and writes a log to `stemd.log`. Delete the shortcut from `shell:startup`
-to remove it.
-
-```powershell
-setx STEMD_TOKEN YOURWORD
-$link = (New-Object -ComObject WScript.Shell).CreateShortcut("$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup\stemd.lnk")
-$link.TargetPath = "$PWD\scripts\serve.cmd"
-$link.WindowStyle = 7
-$link.Save()
 ```
 
 </details>
