@@ -2,7 +2,7 @@
 
 Newest first. A release is a tagged commit.
 
-## Not yet released
+## v0.1.2
 
 The service can start at login on macOS, Windows and Linux, with the token kept in a text file.
 

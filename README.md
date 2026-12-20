@@ -15,8 +15,8 @@ format and length so the same loops and patterns still fit.
 - [Python](https://www.python.org/downloads/) 3.11 or later for the setup below. Python 3.12 is a good
   choice for a new installation. A GPU is optional. CPU separation works too and takes longer.
 
-The service has been tested on Windows with CPU and NVIDIA CUDA. The manual setup below also
-covers Linux and macOS, where end-to-end testing is still pending.
+The service has been tested on Windows with CPU and NVIDIA CUDA, and on macOS with Apple silicon.
+The setup below also covers Linux, which is not tested end to end yet.
 
 ## 1. Install and start the service
 
