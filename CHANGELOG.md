@@ -2,6 +2,15 @@
 
 Newest first. A release is a tagged commit.
 
+## Not yet released
+
+A clearer way past a failed model download on macOS.
+
+### Fixes
+
+- When the model's download fails for lack of certificates, `stemd` says how to fix it, and the README covers it for
+  Python from python.org on macOS.
+
 ## v0.1.0
 
 The first release: a computer on the network that splits the DJS-1000's samples into stems, for the `stems` mod of

@@ -42,7 +42,10 @@ python -m venv .venv
 ```
 
 Choose your own token and use it again in the DJS settings. The check downloads the model weights
-on first run. For a specific CPU or GPU build, use the [PyTorch install selector](https://pytorch.org/get-started/locally/)
+on first run. On macOS with Python from python.org, run "Install Certificates.command" once, from the
+Python folder in Applications, or the download fails with `CERTIFICATE_VERIFY_FAILED`.
+
+For a specific CPU or GPU build, use the [PyTorch install selector](https://pytorch.org/get-started/locally/)
 and install its recommended `torch` and matching `torchaudio` into the same environment before
 installing `.[demucs]`.
 

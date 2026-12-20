@@ -18,6 +18,15 @@ from . import __version__, protocol, wav
 PORT = 4790
 
 
+def load_hint(error):
+    """What to do about a model that did not load, when the error says it: Python without certificates, mostly
+    python.org's installer on macOS, cannot download the weights"""
+    if "CERTIFICATE_VERIFY_FAILED" in str(error):
+        return (". This Python has no certificates to check the download with. With Python from python.org on "
+                "macOS, run \"Install Certificates.command\" once, in Applications, in the Python folder")
+    return ""
+
+
 def separator_of(args):
     from .separate import Demucs, Fake
     return Fake() if args.fake else Demucs(args.model, args.device, args.shifts)
@@ -48,8 +57,8 @@ def serve(args):
         try:
             separator.load()
         except Exception as e:
-            sys.exit("stemd: the model did not load: %s: %s. `stemd check` says more, --fake runs without it"
-                     % (type(e).__name__, e))
+            sys.exit("stemd: the model did not load: %s: %s%s. `stemd check` says more, --fake runs without it"
+                     % (type(e).__name__, e, load_hint(e)))
     service = Service(separator, token or None, args.max_seconds)
     try:
         server = Server((args.bind, args.port), service)
@@ -94,7 +103,11 @@ def check(args):
     if args.download:
         separator = Demucs(args.model, args.device)
         began = time.monotonic()
-        separator.load()
+        try:
+            separator.load()
+        except Exception as e:
+            print("The model did not load: %s: %s%s" % (type(e).__name__, e, load_hint(e)))
+            return 1
         print("Model %s ready (%.0f s)" % (args.model, time.monotonic() - began))
     return 0
 

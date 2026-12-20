@@ -323,5 +323,13 @@ class RealModel(unittest.TestCase):
         self.assertLessEqual(parts[-1], 0.99, parts)
 
 
+
+class LoadHint(unittest.TestCase):
+    def test_names_the_certificate_step(self):
+        failed = OSError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed")
+        self.assertIn("Install Certificates", cli.load_hint(failed))
+        self.assertEqual(cli.load_hint(OSError("no space left")), "")
+
+
 if __name__ == "__main__":
     unittest.main()
