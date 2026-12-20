@@ -2,7 +2,7 @@
 
 Newest first. A release is a tagged commit.
 
-## Not yet released
+## v0.1.1
 
 A clearer way past a failed model download on macOS.
 
