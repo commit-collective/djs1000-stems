@@ -2,6 +2,17 @@
 
 Newest first. A release is a tagged commit.
 
+## Not yet released
+
+Samples can be split ahead of time, so their stems are ready when you ask for them.
+
+### The service
+
+- An app that supports it, such as Rephrase, can have a sample split before you ask for its stems.
+- A sample you ask for goes before the ones split ahead.
+- Stems nobody asks for are freed after 12 hours, or when they take more than 2 GB. Change this with `--ahead-hours`
+  and `--ahead-mb`.
+
 ## v0.1.2
 
 The service can start at login on macOS, Windows and Linux, with the token kept in a text file.

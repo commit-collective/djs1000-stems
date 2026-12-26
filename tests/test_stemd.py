@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from stemd import cli, protocol, server, wav  # noqa: E402
+from stemd.ahead import Ahead  # noqa: E402
 from stemd.separate import Fake  # noqa: E402
 
 
@@ -272,6 +273,141 @@ MODS_FAKE = ROOT.parent / "djs1000-mods" / "tests" / "stems_fake_pc.py"
 
 
 @unittest.skipUnless(MODS_FAKE.exists(), "the mods' stand-in is not beside this repository")
+class Told(Fake):
+    """A separator that keeps count of what it was given, and takes as long as `hold` says."""
+    def __init__(self):
+        self.began, self.done, self.hold = [], [], threading.Event()
+        self.hold.set()
+
+    def __call__(self, samples, rate, count, on_progress=None):
+        self.began.append(len(samples))
+        on_progress(0.25)
+        while not self.hold.wait(0.02):
+            on_progress(0.5)
+        self.done.append(len(samples))
+        return Fake()(samples, rate, count)
+
+
+class SplitAhead(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
+        self.separator = Told()
+
+    def start(self, max_bytes=1 << 30, max_age=3600.0, ahead=True):
+        self.ahead = Ahead(self.folder, max_bytes, max_age) if ahead else None
+        service = server.Service(self.separator, "t1", 64.0, self.ahead)
+        service.start()
+        srv = server.Server(("127.0.0.1", 0), service)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(service.stop)
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        self.port = srv.server_address[1]
+
+    def sample(self, frames):
+        return wav.write(tone(seconds=1.0)[:frames], wav.Format(44100, 2, 16))
+
+    def put(self, data, token="t1"):
+        return protocol.split_ahead("127.0.0.1", self.port, token, "TAKE 1", data)
+
+    def ask(self, data):
+        return protocol.send_request("127.0.0.1", self.port, "t1", "TAKE 1", data, 4, timeout=10)
+
+    def until(self, what):
+        end = time.monotonic() + 10
+        while not what():
+            self.assertLess(time.monotonic(), end)
+            time.sleep(0.01)
+
+    def files(self):
+        return sorted(p.name.split(".", 1)[1] for p in self.folder.iterdir())
+
+    def test_the_stems_wait_for_the_request_and_are_freed_by_it(self):
+        self.start()
+        data = self.sample(3000)
+        self.put(data)
+        self.until(lambda: self.files() == ["bass.wav", "drums.wav", "other.wav", "vocals.wav"])
+        stems = self.ask(data)
+        self.assertEqual(self.separator.done, [3000])           # split once
+        self.assertEqual([name for name, _ in stems], list(protocol.NAMES[4]))
+        self.until(lambda: not self.files())
+        self.assertEqual(self.ask(data), stems)                 # freed, so split again, the same
+        self.assertEqual(self.separator.done, [3000, 3000])
+
+    def test_a_request_goes_before_what_is_split_ahead(self):
+        self.start()
+        self.separator.hold.clear()
+        first, second = self.sample(3000), self.sample(2000)
+        self.put(first)
+        self.until(lambda: self.separator.began == [3000])
+        asked = threading.Thread(target=self.ask, args=(second,))
+        asked.start()
+        self.until(lambda: self.separator.began == [3000, 2000])
+        self.separator.hold.set()
+        asked.join()
+        self.until(lambda: self.separator.done == [2000, 3000])
+
+    def test_a_request_for_the_one_being_split_waits_for_it(self):
+        self.start()
+        self.separator.hold.clear()
+        data = self.sample(3000)
+        self.put(data)
+        self.until(lambda: self.separator.began == [3000])
+        asked = threading.Thread(target=self.ask, args=(data,))
+        asked.start()
+        self.until(lambda: self.ahead.wanted)
+        self.separator.hold.set()
+        asked.join()
+        self.assertEqual(self.separator.began, [3000])
+
+    def test_a_forgotten_sample_is_given_up_and_freed(self):
+        self.start()
+        self.separator.hold.clear()
+        keys = [self.put(self.sample(n)) for n in (3000, 2000, 1000)]
+        self.until(lambda: self.separator.began == [3000])
+        for key in keys[:2] + ["../nothing"]:
+            protocol.forget("127.0.0.1", self.port, "t1", key)
+        self.until(lambda: self.separator.began == [3000, 1000])
+        self.separator.hold.set()
+        self.until(lambda: len(self.files()) == 4)
+        self.assertEqual(self.separator.done, [1000])
+
+    def test_the_least_recently_used_are_freed_to_make_room(self):
+        data = [self.sample(n) for n in (3000, 2900, 2800)]
+        self.start(max_bytes=9 * len(data[0]))                  # two samples' stems
+        keys = []
+        for one in data:
+            keys.append(self.put(one))
+            self.until(lambda: self.ahead.working is None and len(self.separator.done) == len(keys))
+        self.until(lambda: list(self.ahead.kept) == keys[1:])
+        self.assertEqual(len(self.files()), 8)
+
+    def test_what_is_too_old_and_what_a_stopped_service_left_are_freed(self):
+        (self.folder / ("0" * 32 + ".take")).write_bytes(b"x")
+        (self.folder / "somebody.txt").write_bytes(b"x")
+        self.start(max_age=0.2)
+        self.assertEqual([p.name for p in self.folder.iterdir()], ["somebody.txt"])
+        self.put(self.sample(3000))
+        self.until(lambda: self.separator.done and self.ahead.working is None)
+        time.sleep(0.3)
+        kept = self.put(self.sample(2000))
+        self.until(lambda: list(self.ahead.kept) == [kept])
+
+    def test_it_is_refused_with_a_wrong_token_or_when_off(self):
+        self.start()
+        with self.assertRaisesRegex(protocol.ProtocolError, "wrong token"):
+            self.put(self.sample(1000), token="nope")
+        with self.assertRaisesRegex(protocol.ProtocolError, "not a WAV"):
+            self.put(b"RIFF0000WAVEjunk")
+        self.assertEqual(self.files(), [])
+        self.start(ahead=False)
+        with self.assertRaisesRegex(protocol.ProtocolError, "not split ahead here"):
+            self.put(self.sample(1000))
+        with self.assertRaisesRegex(protocol.ProtocolError, "not split ahead here"):
+            protocol.forget("127.0.0.1", self.port, "t1", "x")
+
+
 class SameAsTheMods(unittest.TestCase):
     """The mods' tests use a stand-in for this service: this client (built as the unit's side) gets the same answers
     from it, so the two speak the same exchange."""

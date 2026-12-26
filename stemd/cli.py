@@ -12,6 +12,7 @@ import argparse
 import os
 import socket
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -67,6 +68,7 @@ def addresses():
 
 def serve(args):
     from . import server as server_module
+    from .ahead import Ahead
     from .server import Server, Service, log
     server_module.LOG_FILE = args.log
     token = token_of(args)
@@ -84,11 +86,19 @@ def serve(args):
         except Exception as e:
             sys.exit("stemd: the model did not load: %s: %s%s. `stemd check` says more, --fake runs without it"
                      % (type(e).__name__, e, load_hint(e)))
-    service = Service(separator, token or None, args.max_seconds)
+    ahead = None
+    if args.ahead_mb > 0:
+        ahead = Ahead(Path(tempfile.gettempdir()) / ("stemd-%d" % args.port), int(args.ahead_mb * (1 << 20)),
+                      args.ahead_hours * 3600, log)
+    service = Service(separator, token or None, args.max_seconds, ahead)
     try:
         server = Server((args.bind, args.port), service)
     except OSError as e:
         sys.exit("stemd: cannot listen on %s:%d: %s" % (args.bind, args.port, e))
+    try:
+        service.start()
+    except OSError as e:
+        sys.exit("stemd: nowhere to keep the samples split ahead: %s. --ahead-mb 0 runs without them" % e)
     log("stemd %s: %s, listening on %s:%d" % (__version__, separator.name, args.bind, args.port))
     if args.bind in ("0.0.0.0", ""):
         here = addresses()
@@ -101,6 +111,7 @@ def serve(args):
         log("stopped")
     finally:
         server.server_close()
+        service.stop()
 
 
 def check(args):
@@ -200,6 +211,11 @@ def main(argv=None):
     p.add_argument("--bind", default="0.0.0.0", help="the address to listen on (default all of this computer's)")
     p.add_argument("--port", type=int, default=PORT, help="default %d, the mod's default" % PORT)
     p.add_argument("--max-seconds", type=float, default=64.0, help="longer samples are refused (default 64, as on the unit)")
+    p.add_argument("--ahead-mb", type=float, default=2000,
+                   help="room for the stems split ahead of time, until the unit asks for them (default 2000, 0 to never "
+                        "split ahead)")
+    p.add_argument("--ahead-hours", type=float, default=12.0,
+                   help="how long the stems nobody asks for are kept (default 12)")
     p.add_argument("--log", help="also write the log to this file (for a service started without a window)")
     model_options(p)
     p.set_defaults(run=serve)

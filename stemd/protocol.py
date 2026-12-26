@@ -21,6 +21,14 @@ The service answers with records, each a letter and what follows it:
 
 The unit takes at most 4 stems and names each file `<sample name> (<stem>).wav`.
 
+Version 2 splits a sample ahead of time (stemd/ahead.py). The unit sends the same fields, with version 2:
+
+    2 or 4 stems, and a file    split it now and keep the stems. The answer is K and a text, its key, then D, as soon as
+                                the file is in. A version 1 request with the same file gets the stems and frees them
+    0 stems, no file            forget the sample whose key is in the place of the name. The answer is D
+
+A service that does not know it answers E "not understood (version 2)", or E "not split ahead here" when it is off.
+
 A request for 0 stems with no file is a check: the STEMS page asks it when it opens, to say before SPLIT whether the
 computer is there. The answer is D, or E "wrong token".
 """
@@ -29,6 +37,7 @@ import struct
 
 MAGIC = b"DJST"
 VERSION = 1
+AHEAD = 2                       # the version of a sample to split ahead of time, or to forget
 NAMES = {2: ("vocals", "instrumental"), 4: ("drums", "bass", "vocals", "other")}
 MAX_TEXT = 1024                 # longer texts are not something the unit sends
 MAX_FILE = 256 * 1024 * 1024    # the unit's whole sample pool: no sample is larger
@@ -111,7 +120,40 @@ def stem(name, data):
     return b"S" + text(name) + struct.pack(">I", len(data)) + data
 
 
+def key(value):
+    return b"K" + text(value)
+
+
 DONE = b"D"
+
+
+def answer(sock):
+    """A short answer, up to D: its key, or None. ProtocolError with the service's own words if it refuses."""
+    found = None
+    while True:
+        kind = exact(sock, 1)
+        if kind == b"E":
+            raise ProtocolError(text_in(sock))
+        if kind == b"K":
+            found = text_in(sock)
+        elif kind == DONE:
+            return found
+        else:
+            raise ProtocolError("an answer that is not understood: %r" % kind)
+
+
+def split_ahead(host, port, token, name, data, count=4, timeout=30.0):
+    """Has a sample split ahead of time. Its key, for forget()."""
+    with socket.create_connection((host, port), timeout=timeout) as sock:
+        sock.sendall(MAGIC + bytes((AHEAD, count)) + text(token) + text(name) + struct.pack(">I", len(data)) + data)
+        return answer(sock)
+
+
+def forget(host, port, token, kept, timeout=5.0):
+    """Frees the sample split ahead whose key is `kept`."""
+    with socket.create_connection((host, port), timeout=timeout) as sock:
+        sock.sendall(MAGIC + bytes((AHEAD, 0)) + text(token) + text(kept) + struct.pack(">I", 0))
+        answer(sock)
 
 
 def check(host, port, token, timeout=5.0):
@@ -119,11 +161,7 @@ def check(host, port, token, timeout=5.0):
     the service's own words if it refuses, OSError if nothing answers."""
     with socket.create_connection((host, port), timeout=timeout) as sock:
         sock.sendall(MAGIC + bytes((VERSION, 0)) + text(token) + text("") + struct.pack(">I", 0))
-        kind = exact(sock, 1)
-        if kind == b"E":
-            raise ProtocolError(text_in(sock))
-        if kind != DONE:
-            raise ProtocolError("an answer that is not understood: %r" % kind)
+        answer(sock)
 
 
 def send_request(host, port, token, name, data, count=2, timeout=30.0, on_progress=None):

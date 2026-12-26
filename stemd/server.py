@@ -3,8 +3,10 @@
 
 While a sample waits or is separated, a progress record goes out every few seconds: the unit gives up after 20 s
 without one. While it is separated, the record says how far it is ("separating, 42%, 12 s") each time that changes,
-at most once a second. One request at a time is separated (a GPU has room for one), the others wait their turn.
+at most once a second. One request at a time is separated (a GPU has room for one), the others wait their turn. The
+samples to split ahead of time (ahead.py) are separated while nobody waits.
 """
+import contextlib
 import hmac
 import inspect
 import socketserver
@@ -12,6 +14,7 @@ import threading
 import time
 
 from . import protocol, wav
+from .ahead import key_of
 
 KEEPALIVE = 5.0             # seconds between progress records while working
 STEP = 1.0                  # the least time between records that say a new percentage
@@ -34,12 +37,26 @@ def log(message):
 
 
 class Service:
-    def __init__(self, separator, token, max_seconds=64.0):
+    def __init__(self, separator, token, max_seconds=64.0, ahead=None):
+        """`ahead` keeps the samples split ahead of time, None for a service that does not."""
         self.separator, self.token, self.max_seconds = separator, token, max_seconds
+        self.ahead = ahead
         self.busy = threading.Lock()
         self.uploads = threading.BoundedSemaphore(UPLOADS)
+        try:
+            self.told = "on_progress" in inspect.signature(separator).parameters
+        except (TypeError, ValueError):
+            self.told = False
         # the largest file a sample of max_seconds can be: 96 kHz, stereo, 32 bits, and room for the WAV's chunks
         self.max_bytes = int(max_seconds * 96000 * 2 * 4) + (1 << 20)
+
+    def start(self):
+        if self.ahead:
+            self.ahead.start(self.run)
+
+    def stop(self):
+        if self.ahead:
+            self.ahead.stop()
 
     def allowed(self, token):
         return self.token is None or hmac.compare_digest(token.encode("utf-8"), self.token.encode("utf-8"))
@@ -53,10 +70,13 @@ class Service:
         except (protocol.ProtocolError, ConnectionError, OSError) as e:
             log("%s: not a request (%s)" % (who, e))
             return self.reply(sock, protocol.error("not understood"))
-        if request.version == protocol.VERSION and request.count == 0 and not request.size:
+        known = request.version == protocol.VERSION or (request.version == protocol.AHEAD and self.ahead is not None)
+        if known and request.count == 0 and not request.size:
             if not self.allowed(request.token):
                 log("%s: a check, wrong token" % who)
                 return self.reply(sock, protocol.error("wrong token"))
+            if request.version == protocol.AHEAD:
+                self.ahead.forget(request.name)
             return self.reply(sock, protocol.DONE)
         label = "%s: %r, %d stems" % (who, request.name[:80], request.count)
         # Everything is checked before the file is read, and a refused file is read only to be thrown away, so that the
@@ -64,7 +84,10 @@ class Service:
         if request.size > self.max_bytes:
             log("%s: refused, a file of %d bytes" % (label, request.size))
             return self.reply(sock, protocol.error("over %g seconds" % self.max_seconds))
-        if request.version != protocol.VERSION or request.count not in protocol.NAMES:
+        if request.version == protocol.AHEAD and not known:
+            log("%s: refused, it does not split ahead" % label)
+            return self.refuse(sock, request, "not split ahead here")
+        if not known or request.count not in protocol.NAMES:
             log("%s: refused, version %d" % (label, request.version))
             return self.refuse(sock, request, "not understood (version %d)" % request.version)
         if not self.allowed(request.token):
@@ -95,8 +118,17 @@ class Service:
             log("%s: refused, %.1f s" % (label, seconds))
             return self.reply(sock, protocol.error("over %g seconds" % self.max_seconds))
         log("%s: %.1f s at %d Hz, %d bits, %d channels" % (label, seconds, fmt.rate, fmt.bits, fmt.channels))
+        if request.version == protocol.AHEAD:
+            try:
+                key = self.ahead.put(request.count, request.data)
+            except OSError as e:
+                log("%s: not kept, %s" % (label, e))
+                return self.reply(sock, protocol.error("no room to keep it"))
+            log("%s: to split ahead, %s" % (label, key[:8]))
+            return self.reply(sock, protocol.key(key) + protocol.DONE)
+        key = key_of(request.count, request.data)
         try:
-            stems = self.separate(sock, samples, fmt, request.count)
+            stems = self.separate(sock, samples, fmt, request.count, key)
         except (ConnectionError, OSError) as e:
             log("%s: the unit hung up (%s)" % (label, e))
             return
@@ -105,35 +137,43 @@ class Service:
             return self.reply(sock, protocol.error(("separation failed: %s" % e)[:120]))
         try:
             for name in protocol.NAMES[request.count]:
-                sock.sendall(protocol.stem(name, wav.write(stems[name], fmt)))
+                sock.sendall(protocol.stem(name, stems[name]))
             sock.sendall(protocol.DONE)
         except OSError as e:
             log("%s: the unit hung up while the stems were sent (%s)" % (label, e))
             return
+        if self.ahead:
+            self.ahead.forget(key)          # the unit has them
         log("%s: done in %.1f s" % (label, time.monotonic() - began))
 
-    def separate(self, sock, samples, fmt, count):
-        """The stems, with progress records sent every few seconds while it waits its turn and while it works."""
+    def run(self, samples, rate, count, on_progress):
+        """The stems' samples, once it is this sample's turn."""
+        with self.busy:
+            on_progress(None)
+            self.separator.load()
+            if self.told:
+                return self.separator(samples, rate, count, on_progress=on_progress)
+            return self.separator(samples, rate, count)
+
+    def separate(self, sock, samples, fmt, count, key):
+        """The stems as WAV files, with progress records sent every few seconds while it waits its turn and while it
+        works. The ones split ahead are used when they are there."""
         result, failure = {}, []
         state = {"step": "waiting for another sample to be done", "done": None}
-        try:
-            told = "on_progress" in inspect.signature(self.separator).parameters
-        except (TypeError, ValueError):
-            told = False
 
         def progressed(part):
+            state.setdefault("since", time.monotonic())
             state["done"] = part
+            state["step"] = "separating"
 
         def work():
             try:
-                with self.busy:
-                    state["step"] = "separating"
-                    state["since"] = time.monotonic()
-                    self.separator.load()
-                    if told:
-                        result.update(self.separator(samples, fmt.rate, count, on_progress=progressed))
-                    else:
-                        result.update(self.separator(samples, fmt.rate, count))
+                with self.ahead.requested(key) if self.ahead else contextlib.nullcontext():
+                    stems = self.ahead.take(key, progressed) if self.ahead else None
+                    if stems is None:
+                        parts = self.run(samples, fmt.rate, count, progressed)
+                        stems = {name: wav.write(parts[name], fmt) for name in protocol.NAMES[count]}
+                    result.update(stems)
             except BaseException as e:
                 failure.append(e)
         worker = threading.Thread(target=work, daemon=True)

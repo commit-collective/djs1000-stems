@@ -122,6 +122,13 @@ environment. If the backend runs in WSL or a Linux VM and the service runs on th
 host address reachable from the guest. See the [DJS-1000 emulator setup guide](https://github.com/commit-collective/djs1000-emulator/blob/main/docs/running.md)
 for platform and network details.
 
+### With Rephrase
+
+[Rephrase](https://github.com/commit-collective/rephrase) can send each take as soon as it is recorded, so its stems are
+ready when you ask for them. They wait in the computer's temporary folder until then. Stems nobody asks for are freed
+after 12 hours, or when all of them take more than 2 GB. Change this with `--ahead-hours` and `--ahead-mb`, or use
+`--ahead-mb 0` to turn it off.
+
 ## Check the connection
 
 From the same computer, send a WAV to the running service. In the examples below, use the same `stemd` executable as in the install step.
