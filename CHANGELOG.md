@@ -2,7 +2,7 @@
 
 Newest first. A release is a tagged commit.
 
-## Not yet released
+## v0.2.0
 
 Samples can be split ahead of time, so their stems are ready when you ask for them.
 
