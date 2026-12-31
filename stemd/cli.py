@@ -9,11 +9,13 @@
     stemd send HOST FILE.wav --token WORD    sends a file as the unit does, to check a service from another computer
 """
 import argparse
+import importlib
 import os
 import socket
 import sys
 import tempfile
 import time
+from importlib import metadata
 from pathlib import Path
 
 from . import __version__, protocol, wav
@@ -23,10 +25,12 @@ PORT = 4790
 
 def load_hint(error):
     """What to do about a model that did not load, when the error says it: Python without certificates, mostly
-    python.org's installer on macOS, cannot download the weights"""
+    python.org's installer on macOS, cannot download the weights, and a model's package is installed apart"""
     if "CERTIFICATE_VERIFY_FAILED" in str(error):
         return (". This Python has no certificates to check the download with. With Python from python.org on "
                 "macOS, run \"Install Certificates.command\" once, in Applications, in the Python folder")
+    if isinstance(error, ModuleNotFoundError):
+        return ". See the README's install steps for this model"
     return ""
 
 
@@ -51,8 +55,8 @@ def token_of(args):
 
 
 def separator_of(args):
-    from .separate import Demucs, Fake
-    return Fake() if args.fake else Demucs(args.model, args.device, args.shifts)
+    from .separate import Fake, separator_for
+    return Fake() if args.fake else separator_for(args.model, args.device, args.shifts)
 
 
 def addresses():
@@ -115,15 +119,17 @@ def serve(args):
 
 
 def check(args):
+    from .separate import pick_device, separator_for
     print("stemd %s, Python %s" % (__version__, sys.version.split()[0]))
+    separator = separator_for(args.model, args.device)
     try:
         import torch
-        import demucs
+        importlib.import_module(separator.package)
     except ImportError as e:
-        print("Demucs is not installed (%s): only --fake works. See the README's install steps." % e)
+        print("%s is not installed (%s): --model %s cannot run. See the README's install steps."
+              % (separator.engine, e, args.model))
         return 1
-    print("PyTorch %s, Demucs %s" % (torch.__version__, demucs.__version__))
-    from .separate import Demucs, pick_device
+    print("PyTorch %s, %s %s" % (torch.__version__, separator.engine, metadata.version(separator.package)))
     device = pick_device(args.device)
     if torch.cuda.is_available():
         print("GPU: %s (CUDA %s)" % (torch.cuda.get_device_name(0), torch.version.cuda))
@@ -137,7 +143,6 @@ def check(args):
               % (" that this PyTorch can use" if torch.version.cuda is None else ""))
     print("It will run on: %s" % device)
     if args.download:
-        separator = Demucs(args.model, args.device)
         began = time.monotonic()
         try:
             separator.load()
@@ -197,12 +202,17 @@ def main(argv=None):
     parser.add_argument("--version", action="version", version=__version__)
     sub = parser.add_subparsers(dest="command", required=True)
 
+    def model_choice(p):
+        p.add_argument("--model", default="htdemucs",
+                       help="htdemucs (the default), htdemucs_ft (a little better, four times slower), another Demucs "
+                            "model, or stem-fission-small (installed apart, see the README)")
+        p.add_argument("--device", default="auto", help="auto (a CUDA GPU if there is one), cuda, cpu or mps")
+
     def model_options(p):
         p.add_argument("--fake", action="store_true", help="filters instead of a model: no PyTorch needed")
-        p.add_argument("--model", default="htdemucs",
-                       help="the Demucs model (default htdemucs. htdemucs_ft is a little better and four times slower)")
-        p.add_argument("--device", default="auto", help="auto (a CUDA GPU if there is one), cuda, cpu or mps")
-        p.add_argument("--shifts", type=int, default=1, help="passes with the sample shifted, averaged (slower, a little better)")
+        model_choice(p)
+        p.add_argument("--shifts", type=int, default=1,
+                       help="for Demucs: passes with the sample shifted, averaged (slower, a little better)")
 
     p = sub.add_parser("serve", help="the service the unit sends its samples to")
     p.add_argument("--token", help="the word the unit must send (stems-token)")
@@ -222,8 +232,7 @@ def main(argv=None):
 
     p = sub.add_parser("check", help="what it would run on, and whether the model loads")
     p.add_argument("--download", action="store_true", help="load the model, downloading its weights if needed")
-    p.add_argument("--model", default="htdemucs")
-    p.add_argument("--device", default="auto")
+    model_choice(p)
     p.set_defaults(run=check)
 
     p = sub.add_parser("separate", help="stems of a WAV on this computer")

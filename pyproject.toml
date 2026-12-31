@@ -15,6 +15,10 @@ dependencies = ["numpy>=1.21"]
 [project.optional-dependencies]
 # Demucs is archived upstream: keep it pinned. PyTorch comes with it, or first from PyTorch's own index for a GPU.
 demucs = ["demucs==4.0.1"]
+# Stem Fission is not on PyPI: pinned to a commit. It needs Python 3.11 and PyTorch 2.11.
+stem-fission = [
+    "stem-fission @ https://github.com/facebookresearch/stem-fission/archive/5f4ab8b5a12427bba01634497e80f1692f2d6693.zip",
+]
 
 [project.scripts]
 stemd = "stemd.cli:main"

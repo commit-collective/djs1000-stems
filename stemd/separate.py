@@ -4,10 +4,12 @@ samples with the same shape: {name: samples}, in protocol.NAMES order. A separat
 with the part done so far (0 to 1) while it works.
 
 `Fake` uses no model: its stems are bands of the sample (one-pole filters) that add up to it, for trying the unit
-and the network without a GPU. `Demucs` runs Meta's Demucs (pinned to 4.0.1 in pyproject.toml): 4 stems from the
-model, or 2 as Demucs's own --two-stems does, vocals and the rest added together.
+and the network without a GPU. The others run a model: `Demucs` is Meta's Demucs and `StemFission` its Stem Fission,
+both pinned in pyproject.toml. They give 4 stems, or 2 as Demucs's own --two-stems does: vocals, and the rest added
+together. `separator_for` picks the one that runs a model's name.
 """
 import threading
+from contextlib import contextmanager
 
 import numpy as np
 
@@ -50,97 +52,152 @@ def pick_device(wanted="auto"):
     return "cpu"
 
 
-class Demucs:
-    def __init__(self, model="htdemucs", device="auto", shifts=1):
-        self.model_name, self.wanted, self.shifts = model, device, shifts
+class Model:
+    """What the separators that run a model share. Each one says how its model is loaded (`fetch`) and how a waveform
+    is split (`split`)."""
+    engine = ""                                              # the name to show
+    package = ""                                             # the Python package it runs on
+    extra = ""                                               # the extra of pyproject.toml that installs it
+    channels = 2                                             # what the model takes
+
+    def __init__(self, model, device="auto"):
+        self.model_name, self.wanted = model, device
         self.model, self.device = None, None
         self.lock = threading.Lock()
 
     @property
     def name(self):
-        return "Demucs %s on %s" % (self.model_name, self.device or self.wanted)
+        return "%s %s on %s" % (self.engine, self.model_name, self.device or self.wanted)
+
+    def fetch(self):
+        """The model on self.device, its weights downloaded the first time into PyTorch's hub cache."""
+        raise NotImplementedError
+
+    def split(self, wav, rate, on_progress):
+        """The stems of a tensor (self.channels, frames): {name: tensor of the same shape, on the processor}."""
+        raise NotImplementedError
 
     def load(self):
-        """Loads the model (downloading its weights the first time, into PyTorch's hub cache)."""
         with self.lock:
-            if self.model is not None:
-                return
-            import torch
-            from demucs.pretrained import get_model
-            self.device = pick_device(self.wanted)
-            # Demucs 4.0.1's checkpoints are whole pickled objects, which PyTorch 2.6 and later refuse by default
-            # (torch.load's weights_only). They come from Meta's URL with a checked hash, so they are loaded as before.
-            original = torch.load
-
-            def load_all(*args, **kwargs):
-                kwargs.setdefault("weights_only", False)
-                return original(*args, **kwargs)
-            torch.load = load_all
-            try:
-                model = get_model(self.model_name)
-            finally:
-                torch.load = original
-            model.eval()
-            self.model = model.to(self.device)
+            if self.model is None:
+                self.device = pick_device(self.wanted)
+                self.model = self.fetch()
 
     def __call__(self, samples, rate, count, on_progress=None):
         import torch
-        from demucs.apply import apply_model
-        import julius
         self.load()
-        model = self.model
         frames, channels = samples.shape
         wav = torch.from_numpy(np.ascontiguousarray(samples.T, dtype=np.float32))
-        if channels == 1:
-            wav = wav.expand(model.audio_channels, -1)
-        elif channels != model.audio_channels:
-            wav = wav[:model.audio_channels] if channels > model.audio_channels else wav.mean(0, keepdim=True).expand(model.audio_channels, -1)
+        if channels > self.channels:
+            wav = wav[:self.channels]
+        elif channels < self.channels:
+            wav = wav.mean(0, keepdim=True).expand(self.channels, -1)
+        parts = {}
+        for source, out in self.split(wav, rate, on_progress).items():
+            part = out.numpy().T                             # (frames, model channels)
+            if channels != part.shape[1]:
+                part = np.repeat(part.mean(axis=1, keepdims=True), channels, axis=1)
+            parts[source] = fit(part, frames)
+        missing = [n for n in NAMES[4] if n not in parts]
+        if missing:
+            raise ValueError("the model %s has no %s stem" % (self.model_name, ", ".join(missing)))
+        if count == 2:
+            return {"vocals": parts["vocals"], "instrumental": sum(v for k, v in parts.items() if k != "vocals")}
+        return {n: parts[n] for n in NAMES[4]}
+
+
+class Demucs(Model):
+    engine, package, extra = "Demucs", "demucs", "demucs"
+
+    def __init__(self, model="htdemucs", device="auto", shifts=1):
+        super().__init__(model, device)
+        self.shifts = shifts
+
+    def fetch(self):
+        import torch
+        from demucs.pretrained import get_model
+        # Demucs 4.0.1's checkpoints are whole pickled objects, which PyTorch 2.6 and later refuse by default
+        # (torch.load's weights_only). They come from Meta's URL with a checked hash, so they are loaded as before.
+        original = torch.load
+
+        def load_all(*args, **kwargs):
+            kwargs.setdefault("weights_only", False)
+            return original(*args, **kwargs)
+        torch.load = load_all
+        try:
+            model = get_model(self.model_name)
+        finally:
+            torch.load = original
+        model.eval()
+        self.channels = model.audio_channels
+        return model.to(self.device)
+
+    def split(self, wav, rate, on_progress):
+        import torch
+        from demucs.apply import apply_model
+        import julius
+        model = self.model
         if rate != model.samplerate:
             wav = julius.resample_frac(wav, rate, model.samplerate)
         ref = wav.mean(0)
         mean, std = ref.mean(), ref.std() + 1e-8            # as Demucs's own command does: a silent sample stays silent
-        hooks = []
-        if on_progress:
-            # Demucs 4.0.1 has no progress callback: each piece of the sample is one call of a model, so the calls
-            # are counted against the number apply_model will make (its pieces, for each shift and each model).
-            parts = getattr(model, "models", None) or [model]
-            length = wav.shape[-1] + (int(0.5 * model.samplerate) if self.shifts else 0)
-            total = 0
-            for part in parts:
-                stride = int(0.75 * int(model.samplerate * float(part.segment)))
-                total += max(1, self.shifts) * max(1, -(-length // max(1, stride)))
-            calls = [0]
-
-            def counted(module, args):
-                calls[0] += 1
-                on_progress(min(0.99, calls[0] / total))
-            hooks = [part.register_forward_pre_hook(counted) for part in parts]
-        try:
-            with torch.no_grad():
-                out = apply_model(model, ((wav - mean) / std)[None], device=self.device, shifts=self.shifts,
-                                  split=True, overlap=0.25, progress=False)[0]
-        finally:
-            for hook in hooks:
-                hook.remove()
+        # Each piece of the sample is one call of a model, so apply_model makes its pieces, for each shift and each model
+        parts = getattr(model, "models", None) or [model]
+        length = wav.shape[-1] + (int(0.5 * model.samplerate) if self.shifts else 0)
+        total = 0
+        for part in parts:
+            stride = int(0.75 * int(model.samplerate * float(part.segment)))
+            total += max(1, self.shifts) * max(1, -(-length // max(1, stride)))
+        with counting(parts, total, on_progress), torch.no_grad():
+            out = apply_model(model, ((wav - mean) / std)[None], device=self.device, shifts=self.shifts,
+                              split=True, overlap=0.25, progress=False)[0]
         out = out * std + mean
         if rate != model.samplerate:
             out = julius.resample_frac(out, model.samplerate, rate)
-        parts = {}
-        for i, source in enumerate(model.sources):
-            part = out[i].cpu().numpy().T                    # (frames, model channels)
-            if channels == 1:
-                part = part.mean(axis=1, keepdims=True)
-            elif channels != part.shape[1]:
-                part = np.repeat(part.mean(axis=1, keepdims=True), channels, axis=1)
-            parts[source] = fit(part, frames)
-        if count == 2:
-            vocals = parts["vocals"]
-            rest = sum(v for k, v in parts.items() if k != "vocals")
-            return {"vocals": vocals, "instrumental": rest}
-        missing = [n for n in NAMES[4] if n not in parts]
-        if missing:
-            raise ValueError("the model %s has no %s stem" % (self.model_name, ", ".join(missing)))
-        return {n: parts[n] for n in NAMES[4]}
+        return dict(zip(model.sources, out.cpu()))
+
+
+class StemFission(Model):
+    engine, package, extra = "Stem Fission", "stem_fission", "stem-fission"
+    MODELS = {"stem-fission-small": "v1-Small"}              # stemd's name: Stem Fission's
+
+    def fetch(self):
+        from stem_fission import StemSeparator
+        return StemSeparator.from_pretrained(self.MODELS[self.model_name], device=self.device)
+
+    def split(self, wav, rate, on_progress):
+        # It resamples by itself. Its encoder is called once for each chunk, as StemSeparator._separate_song cuts them
+        from stem_fission.pipeline import CHUNK_LENGTH, SAMPLE_RATE
+        length = -(-wav.shape[-1] * SAMPLE_RATE // rate)
+        hop = CHUNK_LENGTH // self.model.overlap
+        margin = CHUNK_LENGTH - hop
+        padding = margin if length > 2 * margin else 0
+        with counting([self.model.encoder], -(-(padding + length) // hop), on_progress):
+            return self.model.separate(wav, rate)
+
+
+@contextmanager
+def counting(modules, total, on_progress):
+    """Tells on_progress how far a separation is. Neither engine has a progress callback, so the calls of its modules
+    are counted against the total it will make."""
+    calls = [0]
+
+    def counted(module, args):
+        calls[0] += 1
+        on_progress(min(0.99, calls[0] / total))
+    hooks = [m.register_forward_pre_hook(counted) for m in modules] if on_progress else []
+    try:
+        yield
+    finally:
+        for hook in hooks:
+            hook.remove()
+
+
+def separator_for(model, device="auto", shifts=1):
+    """The separator that runs a model, by the name given to --model. Any name it does not know is Demucs's."""
+    if model in StemFission.MODELS:
+        return StemFission(model, device)
+    return Demucs(model, device, shifts)
 
 
 def fit(samples, frames):

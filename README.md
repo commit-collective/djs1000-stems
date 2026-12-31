@@ -99,6 +99,40 @@ New-NetFirewallRule -DisplayName stemd -Direction Inbound -Protocol TCP -LocalPo
 
 </details>
 
+### Choose the model
+
+Demucs's `htdemucs` is the default. `--model` picks another one, with `stemd serve`, `separate` and `check`.
+
+| `--model` | What it is |
+| --- | --- |
+| `htdemucs` | The default. |
+| `htdemucs_ft` | Demucs, a little better and four times slower. |
+| `stem-fission-small` | Meta's [Stem Fission](https://github.com/facebookresearch/stem-fission) v1-Small, a newer model. Installed apart. |
+
+Stem Fission Small needs Python 3.11, PyTorch 2.11 and 1.8 GB for its weights. Meta gives 4 GB as the
+GPU memory it uses. On Windows, the installer adds it.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -StemFission
+```
+
+On Linux or macOS, install it in the same environment.
+
+```sh
+.venv/bin/python -m pip install ".[demucs,stem-fission]"
+.venv/bin/stemd check --download --model stem-fission-small
+```
+
+Then start the service with it.
+
+```sh
+stemd serve --model stem-fission-small --token YOURWORD
+```
+
+The starters in `scripts` take the option too, as in `scripts\serve.cmd --model stem-fission-small`. For a
+Windows shortcut, open its Properties and add ` --model stem-fission-small` at the end of Target, after any
+closing quote.
+
 ## 2. Connect the DJS-1000
 
 On the USB stick, edit `djs1000-mods/djs1000-mods.txt` and add or update these lines.
@@ -166,3 +200,4 @@ Set `STEMD_TEST_DEMUCS=1` to also run the separation tests when Demucs is instal
 
 Choose the [MIT licence](LICENSE-MIT) or the [Apache 2.0 licence](LICENSE-APACHE).
 Demucs is an MIT-licensed dependency pinned to 4.0.1. Its model weights are downloaded separately.
+Stem Fission is an optional MIT-licensed dependency, code and weights, pinned to a commit.

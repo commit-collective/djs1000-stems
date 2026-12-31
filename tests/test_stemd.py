@@ -5,6 +5,7 @@
 
 STEMD_TEST_DEMUCS=1 also runs a sample through Demucs (it needs it installed, and downloads its weights once).
 """
+import importlib.util
 import os
 import shutil
 import socket
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -461,6 +463,68 @@ class RealModel(unittest.TestCase):
         self.assertGreater(parts[-1], 0.6, parts)
         self.assertLessEqual(parts[-1], 0.99, parts)
 
+
+
+def fake_stem_fission(torch):
+    """A stand-in for the stem_fission package: its chunks, and stems that are quarters of the source"""
+    pipeline = types.ModuleType("stem_fission.pipeline")
+    pipeline.SAMPLE_RATE, pipeline.CHUNK_LENGTH = 44100, 8 * 44100
+
+    class StemSeparator:
+        overlap = 2
+
+        def __init__(self):
+            self.encoder = torch.nn.Identity()
+            self.chunks = 0
+
+        @classmethod
+        def from_pretrained(cls, model, device=None):
+            cls.asked = (model, device)
+            return cls()
+
+        def separate(self, waveform, sample_rate):
+            assert waveform.shape[0] == 2 and waveform.dtype == torch.float32
+            length = waveform.shape[1] * 44100 // sample_rate
+            hop = pipeline.CHUNK_LENGTH // 2
+            for _ in range(0, length + (hop if length > 2 * hop else 0), hop):
+                self.encoder(waveform)
+                self.chunks += 1
+            return {n: waveform / 4 for n in ("vocals", "drums", "bass", "other")}
+    package = types.ModuleType("stem_fission")
+    package.StemSeparator = StemSeparator
+    return {"stem_fission": package, "stem_fission.pipeline": pipeline}
+
+
+class Models(unittest.TestCase):
+    def test_the_name_picks_the_engine(self):
+        from stemd.separate import Demucs, StemFission, separator_for
+        self.assertIsInstance(separator_for("stem-fission-small"), StemFission)
+        for name in ("htdemucs", "htdemucs_ft"):
+            self.assertIsInstance(separator_for(name, "cpu", 2), Demucs)
+        self.assertEqual(separator_for("htdemucs", "cpu", 2).shifts, 2)
+
+    def test_a_missing_package_points_to_the_install_steps(self):
+        self.assertIn("README", cli.load_hint(ModuleNotFoundError("No module named 'stem_fission'")))
+
+    @unittest.skipUnless(importlib.util.find_spec("torch"), "needs PyTorch")
+    def test_stem_fission_gives_stems_that_fit_the_source(self):
+        import torch
+        from stemd.separate import separator_for
+        with mock.patch.dict(sys.modules, fake_stem_fission(torch)):
+            for rate, channels, seconds in ((44100, 2, 20.0), (48000, 1, 3.0)):
+                separator = separator_for("stem-fission-small", "cpu")
+                samples = tone(rate, seconds, channels)
+                for count in (2, 4):
+                    with self.subTest(rate=rate, channels=channels, count=count):
+                        told = []
+                        stems = separator(samples, rate, count, on_progress=told.append)
+                        self.assertEqual(list(stems), list(protocol.NAMES[count]))
+                        self.assertTrue(all(s.shape == samples.shape for s in stems.values()))
+                        np.testing.assert_allclose(sum(stems.values()), samples, atol=1e-5)
+                        self.assertEqual(told, sorted(told))
+                        self.assertEqual(told[-1], 0.99)
+                        self.assertEqual(len(told), separator.model.chunks // (1 if count == 2 else 2))
+                self.assertEqual(separator.model.asked, ("v1-Small", "cpu"))
 
 
 class LoadHint(unittest.TestCase):

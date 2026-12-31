@@ -6,9 +6,11 @@
 #   powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 #   ... -Torch cpu          the processor only, even with an NVIDIA GPU
 #   ... -Torch cu130        PyTorch for CUDA 13.0 (an RTX 50 card picks it by itself), cu126 for older cards
+#   ... -StemFission        Stem Fission Small as well (1.8 GB of weights), for --model stem-fission-small
 #   ... -Python "C:\Python312\python.exe"
 param(
     [ValidateSet("auto", "cpu", "cu126", "cu130")] [string]$Torch = "auto",
+    [switch]$StemFission,
     [string]$Python = "",
     [string]$Venv = ".venv"
 )
@@ -45,6 +47,10 @@ if (-not (Test-Path "$Venv\Scripts\python.exe")) {
     if ($LASTEXITCODE -ne 0) { throw "python -m venv failed" }
 }
 $py = Join-Path $repo "$Venv\Scripts\python.exe"
+if ($StemFission) {
+    & $py -c "import sys; sys.exit(sys.version_info < (3, 11))"
+    if ($LASTEXITCODE -ne 0) { throw "Stem Fission needs Python 3.11 or later, and $Venv has an older one. Delete that folder, then run this again, with -Python and the path of a newer Python if it picks the old one" }
+}
 & $py -m pip install --quiet --upgrade pip
 if ($LASTEXITCODE -ne 0) { throw "pip could not be updated" }
 
@@ -73,19 +79,28 @@ if ($have -and -not $have.Trim().EndsWith("+$Torch")) {
     Say "replacing PyTorch $($have.Trim())"
     & $py -m pip uninstall --quiet --yes torch torchaudio
 }
-& $py -m pip install --quiet torch torchaudio --index-url "https://download.pytorch.org/whl/$Torch"
+# Stem Fission's minimum is asked for here: left to its own install, pip would fetch PyTorch without the GPU
+$least = if ($StemFission) { ">=2.11" } else { "" }
+& $py -m pip install --quiet "torch$least" "torchaudio$least" --index-url "https://download.pytorch.org/whl/$Torch"
 if ($LASTEXITCODE -ne 0) { throw "PyTorch did not install. With an old GPU driver, update it, or run with -Torch cpu" }
 
 Say "Demucs and stemd"
-& $py -m pip install --quiet -e ".[demucs]"
+$extras = if ($StemFission) { "demucs,stem-fission" } else { "demucs" }
+& $py -m pip install --quiet -e ".[$extras]"
 if ($LASTEXITCODE -ne 0) { throw "stemd did not install" }
 
 Say "checking, and fetching the model's weights (80 MB, once)"
 & "$Venv\Scripts\stemd.exe" check --download
 if ($LASTEXITCODE -ne 0) { throw "stemd check failed: see above" }
+if ($StemFission) {
+    Say "fetching Stem Fission's weights (1.8 GB, once)"
+    & "$Venv\Scripts\stemd.exe" check --download --model stem-fission-small
+    if ($LASTEXITCODE -ne 0) { throw "stemd check failed: see above" }
+}
 
 Say "done. Next:"
 Write-Host "  1. Let the unit in, once, in an administrator PowerShell:"
 Write-Host "       New-NetFirewallRule -DisplayName stemd -Direction Inbound -Protocol TCP -LocalPort 4790 -Action Allow -Profile Private,Public -RemoteAddress LocalSubnet"
 Write-Host "  2. Start it with a word of your own, the same as stems-token on the unit:"
 Write-Host "       $Venv\Scripts\stemd serve --token YOURWORD"
+if ($StemFission) { Write-Host "     Add --model stem-fission-small to split with Stem Fission" }

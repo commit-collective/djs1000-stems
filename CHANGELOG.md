@@ -2,6 +2,16 @@
 
 Newest first. A release is a tagged commit.
 
+## Not yet released
+
+A second separation model, Meta's Stem Fission, can be used in place of Demucs.
+
+### The service
+
+- `--model stem-fission-small` separates with Stem Fission Small. Demucs stays the default.
+- `scripts\install.ps1 -StemFission` installs it on Windows. The README has the steps for macOS and Linux.
+- `stemd check --model` checks the model you name.
+
 ## v0.2.0
 
 Samples can be split ahead of time, so their stems are ready when you ask for them.

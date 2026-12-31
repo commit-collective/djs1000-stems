@@ -13,8 +13,8 @@
   pushed commit. Amending the latest commit is fine while it is not pushed and the change iterates on it.
 - Commit subjects: an action verb, under 50 characters. Body optional, otherwise a blank line and lines under 72
   characters. No semicolons in prose, emojis or attribution.
-- Demucs is pinned (the project is archived). A new version of it or of PyTorch is checked with a real separation
-  before the pin moves.
+- Demucs is pinned (the project is archived), and Stem Fission to a commit. A new version of either or of PyTorch is
+  checked with a real separation before the pin moves.
 
 ## The changelog
 
