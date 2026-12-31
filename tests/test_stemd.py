@@ -478,8 +478,8 @@ def fake_stem_fission(torch):
             self.chunks = 0
 
         @classmethod
-        def from_pretrained(cls, model, device=None):
-            cls.asked = (model, device)
+        def from_pretrained(cls, model, device=None, dtype=None):
+            cls.asked = (model, device, dtype)
             return cls()
 
         def separate(self, waveform, sample_rate):
@@ -524,7 +524,28 @@ class Models(unittest.TestCase):
                         self.assertEqual(told, sorted(told))
                         self.assertEqual(told[-1], 0.99)
                         self.assertEqual(len(told), separator.model.chunks // (1 if count == 2 else 2))
-                self.assertEqual(separator.model.asked, ("v1-Small", "cpu"))
+                self.assertEqual(separator.model.asked, ("v1-Small", "cpu", None))
+
+    @unittest.skipUnless(importlib.util.find_spec("torch"), "needs PyTorch")
+    def test_stem_fission_uses_float16_on_a_gpu_without_bfloat16(self):
+        import torch
+        from stemd.separate import separator_for
+        for supported, dtype in ((True, None), (False, torch.float16)):
+            with self.subTest(supported=supported), mock.patch.dict(sys.modules, fake_stem_fission(torch)), \
+                    mock.patch("torch.cuda.is_bf16_supported", return_value=supported):
+                separator = separator_for("stem-fission-small", "cuda")
+                separator.load()
+                self.assertEqual(separator.model.asked, ("v1-Small", "cuda", dtype))
+
+    @unittest.skipUnless(importlib.util.find_spec("torch"), "needs PyTorch")
+    def test_a_broken_stem_is_an_error(self):
+        import torch
+        from stemd.separate import separator_for
+        with mock.patch.dict(sys.modules, fake_stem_fission(torch)):
+            samples = tone(44100, 1.0, 2)
+            samples[100] = np.nan
+            with self.assertRaisesRegex(ValueError, "broken"):
+                separator_for("stem-fission-small", "cpu")(samples, 44100, 4)
 
 
 class LoadHint(unittest.TestCase):

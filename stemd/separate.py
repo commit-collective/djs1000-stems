@@ -95,6 +95,8 @@ class Model:
         parts = {}
         for source, out in self.split(wav, rate, on_progress).items():
             part = out.numpy().T                             # (frames, model channels)
+            if not np.isfinite(part).all():
+                raise ValueError("the model %s gave a broken %s stem" % (self.model_name, source))
             if channels != part.shape[1]:
                 part = np.repeat(part.mean(axis=1, keepdims=True), channels, axis=1)
             parts[source] = fit(part, frames)
@@ -162,8 +164,14 @@ class StemFission(Model):
     MODELS = {"stem-fission-small": "v1-Small"}              # stemd's name: Stem Fission's
 
     def fetch(self):
+        import torch
         from stem_fission import StemSeparator
-        return StemSeparator.from_pretrained(self.MODELS[self.model_name], device=self.device)
+        # Its own choice on CUDA is bfloat16. A GPU before the RTX 30 series has no compact attention for it in PyTorch,
+        # which then takes twice the memory and ten times as long. float16 has it, and sounds the same.
+        dtype = None
+        if str(self.device).startswith("cuda") and not torch.cuda.is_bf16_supported(including_emulation=False):
+            dtype = torch.float16
+        return StemSeparator.from_pretrained(self.MODELS[self.model_name], device=self.device, dtype=dtype)
 
     def split(self, wav, rate, on_progress):
         # It resamples by itself. Its encoder is called once for each chunk, as StemSeparator._separate_song cuts them
